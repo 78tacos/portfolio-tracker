@@ -1,0 +1,5 @@
+symbol,quantity,asset_class
+AAPL,10,equity
+MSFT,5,equity
+VTI,12,equity
+BTC-USD,0.05,crypto
