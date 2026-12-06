@@ -26,7 +26,8 @@ def fetch_live_prices(symbols: list[str], period: str = "1y") -> pd.DataFrame:
     This function is a stub for later work. It refuses to run unless the
     caller explicitly asks for live data, and it never writes secrets.
     """
-    del period
+    if not symbols:
+        raise ValueError("symbols must be a non-empty list")
     _ = os.getenv("ALPHA_VANTAGE_API_KEY")
     _ = os.getenv("COINGECKO_API_KEY")
     try:
@@ -35,7 +36,7 @@ def fetch_live_prices(symbols: list[str], period: str = "1y") -> pd.DataFrame:
         raise RuntimeError(
             'Live prices require the optional extra: pip install -e ".[live]"'
         ) from exc
-    data = yf.download(symbols, period="1y", auto_adjust=True, progress=False)
+    data = yf.download(symbols, period=period, auto_adjust=True, progress=False)
     if "Close" in data.columns:
         closes = data["Close"]
     else:
