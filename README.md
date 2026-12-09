@@ -2,6 +2,8 @@
 
 **Status: scaffold / WIP**
 
+Project plan: [docs/PLAN.md](docs/PLAN.md)
+
 A starter project for a stock and crypto portfolio tracker: mark holdings to a price history, compute returns, volatility, drawdown, and diversification, and compare a dollar-cost-averaging schedule with a lump-sum investment.
 
 This repository is a scaffold. Tests and the CLI run on bundled **synthetic** prices so they never need a network call or an API key.
