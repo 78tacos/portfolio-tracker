@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "portfolio-tracker"
 version = "0.1.0"
-description = "Stock and crypto portfolio tracker with risk metrics and a DCA vs lump-sum backtest."
+description = "Stock and crypto portfolio tracker with risk attribution, rebalancing, DCA backtests, and Streamlit UI."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -14,6 +14,8 @@ authors = [{ name = "78tacos" }]
 dependencies = [
     "pandas>=2.2",
     "numpy>=1.26",
+    "plotly>=5.22",
+    "streamlit>=1.36",
 ]
 
 [project.optional-dependencies]

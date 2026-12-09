@@ -1,4 +1,4 @@
-"""DCA versus lump-sum backtest stub on a single price series."""
+"""DCA versus lump-sum backtests (single window and rolling start-date analysis)."""
 
 from __future__ import annotations
 
@@ -52,3 +52,61 @@ def compare_dca_and_lump_sum(
     lump = lump_sum(prices, cash)
     dca = dollar_cost_average(prices, cash, periods=periods)
     return pd.concat([lump, dca], axis=1)
+
+
+def rolling_dca_vs_lump_sum(
+    prices: pd.Series,
+    *,
+    cash: float = 10_000.0,
+    window: int = 90,
+    periods: int = 6,
+    step: int = 5,
+) -> pd.DataFrame:
+    """Evaluate DCA vs lump-sum across rolling start windows to measure win rate."""
+    _validate_prices_and_cash(prices, cash)
+    if window < 2:
+        raise ValueError("window must be at least 2")
+    if step < 1:
+        raise ValueError("step must be at least 1")
+    if len(prices) < window:
+        window = len(prices)
+
+    rows: list[dict[str, object]] = []
+    for start in range(0, len(prices) - window + 1, step):
+        sub = prices.iloc[start : start + window]
+        comp = compare_dca_and_lump_sum(sub, cash=cash, periods=periods)
+        ls_end = float(comp["lump_sum"].iloc[-1])
+        dca_end = float(comp["dca"].iloc[-1])
+        diff = ls_end - dca_end
+        rows.append(
+            {
+                "start_date": sub.index[0],
+                "end_date": sub.index[-1],
+                "lump_sum_terminal": round(ls_end, 2),
+                "dca_terminal": round(dca_end, 2),
+                "lump_sum_advantage": round(diff, 2),
+                "winner": "lump_sum" if diff >= 0 else "dca",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def rolling_summary(rolling_df: pd.DataFrame) -> dict[str, float]:
+    """Summarize win rates and advantage distribution across rolling windows."""
+    if rolling_df.empty:
+        return {
+            "windows": 0.0,
+            "lump_sum_win_rate": 0.0,
+            "dca_win_rate": 0.0,
+            "mean_lump_sum_advantage": 0.0,
+            "median_lump_sum_advantage": 0.0,
+        }
+    n = float(len(rolling_df))
+    ls_wins = float((rolling_df["winner"] == "lump_sum").sum())
+    return {
+        "windows": n,
+        "lump_sum_win_rate": ls_wins / n,
+        "dca_win_rate": (n - ls_wins) / n,
+        "mean_lump_sum_advantage": float(rolling_df["lump_sum_advantage"].mean()),
+        "median_lump_sum_advantage": float(rolling_df["lump_sum_advantage"].median()),
+    }

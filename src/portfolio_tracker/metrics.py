@@ -1,4 +1,4 @@
-"""Portfolio returns, volatility, drawdown, and diversification metrics."""
+"""Portfolio returns, volatility, drawdown, risk attribution, and benchmark metrics."""
 
 from __future__ import annotations
 
@@ -87,23 +87,59 @@ def total_return(value: pd.Series) -> float:
     return float(value.iloc[-1] / value.iloc[0] - 1.0)
 
 
+def drawdown_series(value: pd.Series) -> pd.Series:
+    """Return the underwater peak-to-trough drawdown series (<= 0)."""
+    running_max = value.cummax()
+    return (value / running_max - 1.0).rename("drawdown")
+
+
 def max_drawdown(value: pd.Series) -> float:
     """Maximum peak-to-trough drawdown (negative number)."""
-    running_max = value.cummax()
-    drawdown = value / running_max - 1.0
-    return float(drawdown.min())
+    return float(drawdown_series(value).min())
 
 
 def sharpe_ratio(
     returns: pd.Series, *, rf_daily: float = 0.0, periods: float | None = None
 ) -> float:
-    """Annualized Sharpe ratio with a constant daily risk-free rate stub."""
+    """Annualized Sharpe ratio with a constant daily risk-free rate."""
     ann_periods = infer_periods_per_year(returns.index) if periods is None else float(periods)
     excess = returns - rf_daily
     denom = excess.std(ddof=1)
     if denom == 0 or np.isnan(denom):
         return float("nan")
     return float(np.sqrt(ann_periods) * excess.mean() / denom)
+
+
+def sortino_ratio(
+    returns: pd.Series, *, rf_daily: float = 0.0, periods: float | None = None
+) -> float:
+    """Annualized Sortino ratio using downside deviation below rf_daily."""
+    ann_periods = infer_periods_per_year(returns.index) if periods is None else float(periods)
+    excess = returns - rf_daily
+    downside = np.minimum(excess.to_numpy(dtype=float), 0.0)
+    downside_dev = float(np.sqrt(np.mean(downside**2)))
+    if downside_dev == 0.0 or np.isnan(downside_dev):
+        return float("nan")
+    return float(np.sqrt(ann_periods) * excess.mean() / downside_dev)
+
+
+def calmar_ratio(value: pd.Series, periods: float | None = None) -> float:
+    """Annualized return divided by absolute maximum drawdown."""
+    mdd = abs(max_drawdown(value))
+    if mdd == 0.0 or len(value) < 2:
+        return float("nan")
+    ann_periods = infer_periods_per_year(value.index) if periods is None else float(periods)
+    years = (len(value) - 1) / ann_periods
+    if years <= 0:
+        return float("nan")
+    cagr = (float(value.iloc[-1]) / float(value.iloc[0])) ** (1.0 / years) - 1.0
+    return float(cagr / mdd)
+
+
+def correlation_matrix(prices: pd.DataFrame, holdings: pd.DataFrame) -> pd.DataFrame:
+    """Return the pairwise return correlation matrix across held symbols."""
+    aligned, _ = _aligned_prices_and_quantities(prices, holdings)
+    return aligned.pct_change(fill_method=None).dropna().corr()
 
 
 def diversification(prices: pd.DataFrame, holdings: pd.DataFrame) -> dict[str, float]:
@@ -128,6 +164,101 @@ def diversification(prices: pd.DataFrame, holdings: pd.DataFrame) -> dict[str, f
         "herfindahl_index": herfindahl,
         "effective_n": float(1.0 / herfindahl) if herfindahl else float("nan"),
         "mean_pairwise_correlation": mean_corr,
+    }
+
+
+def risk_contribution(
+    prices: pd.DataFrame,
+    holdings: pd.DataFrame,
+    *,
+    periods: float | None = None,
+) -> pd.DataFrame:
+    """Euler decomposition of annualized portfolio volatility into per-asset contributions.
+
+    Returns a DataFrame with columns:
+    ``symbol``, ``weight``, ``marginal_risk_contribution``,
+    ``component_risk_contribution``, and ``pct_risk_contribution``.
+    """
+    aligned, weights_qty = _aligned_prices_and_quantities(prices, holdings)
+    latest_vals = aligned.iloc[-1].mul(weights_qty)
+    total_val = float(latest_vals.sum())
+    if total_val == 0.0 or np.isnan(total_val):
+        raise ValueError("Latest portfolio value is zero or NaN.")
+    weights = (latest_vals / total_val).to_numpy(dtype=float)
+
+    rets = aligned.pct_change(fill_method=None).dropna()
+    ann_periods = infer_periods_per_year(aligned.index) if periods is None else float(periods)
+    cov = rets.cov().to_numpy(dtype=float) * ann_periods
+
+    port_var = float(weights @ cov @ weights)
+    port_vol = float(np.sqrt(max(port_var, 0.0)))
+    if port_vol == 0.0 or np.isnan(port_vol):
+        mrc = np.zeros_like(weights)
+        crc = np.zeros_like(weights)
+        pct = np.zeros_like(weights)
+    else:
+        mrc = (cov @ weights) / port_vol
+        crc = weights * mrc
+        pct = crc / port_vol
+
+    return pd.DataFrame(
+        {
+            "symbol": list(weights_qty.index),
+            "weight": weights,
+            "marginal_risk_contribution": mrc,
+            "component_risk_contribution": crc,
+            "pct_risk_contribution": pct,
+        }
+    ).sort_values("pct_risk_contribution", ascending=False).reset_index(drop=True)
+
+
+def benchmark_comparison(
+    portfolio_val: pd.Series,
+    benchmark_prices: pd.Series,
+    *,
+    rf_daily: float = 0.0,
+    periods: float | None = None,
+) -> dict[str, float]:
+    """Compare portfolio performance against a benchmark series (beta, alpha, tracking error)."""
+    joined = pd.concat(
+        [portfolio_val.rename("portfolio"), benchmark_prices.rename("benchmark")],
+        axis=1,
+    ).ffill().dropna()
+    if len(joined) < 3:
+        raise ValueError("At least 3 overlapping observations are required for benchmark metrics.")
+
+    ann_periods = infer_periods_per_year(joined.index) if periods is None else float(periods)
+    rets = joined.pct_change(fill_method=None).dropna()
+    p_ret = rets["portfolio"] - rf_daily
+    b_ret = rets["benchmark"] - rf_daily
+
+    b_var = float(b_ret.var(ddof=1))
+    cov_pb = float(p_ret.cov(b_ret))
+    beta = cov_pb / b_var if b_var > 0 else float("nan")
+    alpha_daily = float(p_ret.mean() - beta * b_ret.mean()) if not np.isnan(beta) else float("nan")
+    alpha_annualized = alpha_daily * ann_periods if not np.isnan(alpha_daily) else float("nan")
+
+    active = rets["portfolio"] - rets["benchmark"]
+    tracking_error = float(active.std(ddof=1) * np.sqrt(ann_periods))
+    info_ratio = (
+        float(active.mean() * ann_periods / tracking_error)
+        if tracking_error > 0
+        else float("nan")
+    )
+
+    p_total = total_return(joined["portfolio"])
+    b_total = total_return(joined["benchmark"])
+    corr = float(rets["portfolio"].corr(rets["benchmark"]))
+
+    return {
+        "beta": beta,
+        "alpha_annualized": alpha_annualized,
+        "tracking_error": tracking_error,
+        "information_ratio": info_ratio,
+        "correlation": corr,
+        "portfolio_total_return": p_total,
+        "benchmark_total_return": b_total,
+        "excess_total_return": p_total - b_total,
     }
 
 
